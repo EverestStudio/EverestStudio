@@ -1,0 +1,16 @@
+name: AIGirl
+version: 1.0.0
+main: ru.aigirl.AIGirlPlugin
+api-version: '26.2'
+description: AI companion with chat, building and protection
+author: OpenAI
+libraries:
+  - com.google.code.gson:gson:2.13.2
+commands:
+  aigirl:
+    description: Manage your AI companion
+    usage: /aigirl <spawn|dismiss|follow|stay|build|break|help>
+    permission: aigirl.use
+permissions:
+  aigirl.use:
+    default: true
