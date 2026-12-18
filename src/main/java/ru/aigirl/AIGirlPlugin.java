@@ -1,6 +1,8 @@
 package ru.aigirl;
 
 import com.google.gson.*;
+import com.destroystokyo.paper.profile.PlayerProfile;
+import io.papermc.paper.datacomponent.item.ResolvableProfile;
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.command.*;
@@ -25,6 +27,7 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
     private final Map<UUID, UUID> owners = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> following = new ConcurrentHashMap<>();
     private HttpClient http;
+    private final Map<UUID, Long> lastAttack = new ConcurrentHashMap<>();
 
     @Override public void onEnable() {
         saveDefaultConfig();
@@ -58,16 +61,20 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
             owner.sendMessage(ChatColor.RED + "Не нашла безопасного места для появления. Освободи пространство рядом и попробуй снова.");
             return;
         }
-        Vindicator npc = owner.getWorld().spawn(at, Vindicator.class, v -> {
-            v.setCustomName(npcName());
-            v.setCustomNameVisible(true);
-            v.setPersistent(true);
-            v.setCanPickupItems(false);
-            v.setRemoveWhenFarAway(false);
+        Mannequin npc = owner.getWorld().spawn(at, Mannequin.class, m -> {
+            m.setCustomName(npcName());
+            m.setCustomNameVisible(true);
+            m.setPersistent(true);
+            m.setGravity(true);
+            m.setInvulnerable(false);
+            m.setImmovable(false);
+            m.setDescription(null);
         });
         companions.put(owner.getUniqueId(), npc.getUniqueId());
         owners.put(npc.getUniqueId(), owner.getUniqueId());
         following.put(owner.getUniqueId(), true);
+        String savedSkin = getConfig().getString("skins." + owner.getUniqueId());
+        if (savedSkin != null && !savedSkin.isBlank()) applySkin(npc, savedSkin, owner);
         owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " + ChatColor.WHITE + "Я здесь, " + owner.getName() + " ♥");
     }
 
@@ -107,7 +114,7 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!(sender instanceof Player p)) { sender.sendMessage("Команда доступна игроку."); return true; }
         if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
-            p.sendMessage(ChatColor.LIGHT_PURPLE + "AIGirl: /aigirl spawn, dismiss, follow, stay, build <block>, break");
+            p.sendMessage(ChatColor.LIGHT_PURPLE + "AIGirl: /aigirl spawn, dismiss, follow, stay, skin <ник>, build <block>, break");
             p.sendMessage(ChatColor.GRAY + "Общение: напиши в чат @Луна <сообщение>.");
             return true;
         }
@@ -120,6 +127,17 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
                 if (id != null) owners.remove(id);
                 following.remove(p.getUniqueId());
                 p.sendMessage(ChatColor.GRAY + "Луна ушла отдыхать.");
+            }
+            case "skin" -> {
+                if (args.length < 2) { p.sendMessage("Использование: /aigirl skin <ник игрока>"); return true; }
+                String skinName = args[1];
+                if (!skinName.matches("[A-Za-z0-9_]{1,16}")) { p.sendMessage("Некорректный ник. Используй ник Java Edition."); return true; }
+                getConfig().set("skins." + p.getUniqueId(), skinName);
+                saveConfig();
+                UUID npcId = companions.get(p.getUniqueId());
+                Entity current = npcId == null ? null : Bukkit.getEntity(npcId);
+                if (current instanceof Mannequin mannequin) applySkin(mannequin, skinName, p);
+                else p.sendMessage(ChatColor.GRAY + "Скин сохранён. Он применится при следующем /aigirl spawn.");
             }
             case "follow" -> { following.put(p.getUniqueId(), true); p.sendMessage("Луна будет следовать за тобой."); }
             case "stay" -> { following.put(p.getUniqueId(), false); p.sendMessage("Луна останется здесь."); }
@@ -147,11 +165,24 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
         return true;
     }
 
+    private void applySkin(Mannequin mannequin, String playerName, Player owner) {
+        PlayerProfile profile = Bukkit.createProfile(playerName);
+        profile.update().thenAccept(updated -> Bukkit.getScheduler().runTask(this, () -> {
+            if (!mannequin.isValid()) return;
+            mannequin.setProfile(ResolvableProfile.resolvableProfile(updated));
+            owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " + ChatColor.WHITE + "Новый образ готов! ♥");
+        })).exceptionally(error -> {
+            getLogger().warning("Could not load skin for " + playerName + ": " + error.getMessage());
+            Bukkit.getScheduler().runTask(this, () -> owner.sendMessage(ChatColor.RED + "Не удалось загрузить скин игрока " + playerName + "."));
+            return null;
+        });
+    }
+
     private void tickCompanions() {
         for (var entry : companions.entrySet()) {
             Player owner = Bukkit.getPlayer(entry.getKey());
             Entity entity = Bukkit.getEntity(entry.getValue());
-            if (owner == null || !owner.isOnline() || !(entity instanceof Vindicator npc) || !npc.isValid()) continue;
+            if (owner == null || !owner.isOnline() || !(entity instanceof Mannequin npc) || !npc.isValid()) continue;
 
             double radius = getConfig().getDouble("companion.protect-radius", 16);
             LivingEntity threat = owner.getNearbyEntities(radius, radius, radius).stream()
@@ -166,13 +197,20 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
 
             if (threat != null && (threat instanceof Monster ||
                     getConfig().getBoolean("companion.protect-from-players", true))) {
-                npc.setTarget(threat);
+                double distance = npc.getLocation().distanceSquared(threat.getLocation());
+                if (distance > 4.0) {
+                    Vector direction = threat.getLocation().toVector().subtract(npc.getLocation().toVector()).normalize();
+                    Location step = npc.getLocation().add(direction.multiply(0.35));
+                    if (step.getBlock().isPassable() && step.clone().add(0, 1, 0).getBlock().isPassable()) npc.teleport(step);
+                } else if (System.currentTimeMillis() - lastAttack.getOrDefault(npc.getUniqueId(), 0L) >= 1000L) {
+                    npc.attack(threat);
+                    lastAttack.put(npc.getUniqueId(), System.currentTimeMillis());
+                }
             } else if (following.getOrDefault(owner.getUniqueId(), true)) {
-                npc.setTarget(null);
                 double d = npc.getLocation().distance(owner.getLocation());
                 if (d > getConfig().getDouble("companion.follow-distance", 3.0)) {
-                    Vector dir = owner.getLocation().toVector().subtract(npc.getLocation().toVector()).normalize();
-                    npc.setVelocity(dir.multiply(0.28).setY(Math.max(0, dir.getY() * 0.25)));
+                    Location safe = findSafeSpawn(owner);
+                    if (safe != null) npc.teleport(safe);
                 }
             }
         }
@@ -183,11 +221,13 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
         if (!(event.getEntity() instanceof Player victim)) return;
         UUID npcId = companions.get(victim.getUniqueId());
         Entity npcEntity = npcId == null ? null : Bukkit.getEntity(npcId);
-        if (!(npcEntity instanceof Vindicator npc)) return;
-
+        if (!(npcEntity instanceof Mannequin npc)) return;
         Entity attacker = event.getDamager();
         if (attacker instanceof Projectile projectile && projectile.getShooter() instanceof Entity shooter) attacker = shooter;
-        if (attacker instanceof LivingEntity living && !attacker.getUniqueId().equals(victim.getUniqueId())) npc.setTarget(living);
+        if (attacker instanceof LivingEntity living && !attacker.getUniqueId().equals(victim.getUniqueId())) {
+            npc.attack(living);
+            lastAttack.put(npc.getUniqueId(), System.currentTimeMillis());
+        }
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -196,91 +236,11 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
         if (ownerId == null || !getConfig().getBoolean("companion.retaliation", true)) return;
         Entity attacker = event.getDamager();
         if (attacker instanceof Projectile projectile && projectile.getShooter() instanceof Entity shooter) attacker = shooter;
-        if (attacker instanceof Player player && player.getUniqueId().equals(ownerId)) {
-            if (event.getEntity() instanceof Vindicator npc) npc.setTarget(player);
+        if (attacker instanceof Player player && player.getUniqueId().equals(ownerId) &&
+                event.getEntity() instanceof Mannequin mannequin) {
+            mannequin.attack(player);
+            lastAttack.put(mannequin.getUniqueId(), System.currentTimeMillis());
         }
     }
 
-    @EventHandler
-    public void onChat(AsyncPlayerChatEvent event) {
-        String trigger = getConfig().getString("companion.chat-trigger", "@Луна");
-        String message = event.getMessage();
-        if (!message.toLowerCase(Locale.ROOT).startsWith(trigger.toLowerCase(Locale.ROOT))) return;
-        UUID ownerId = event.getPlayer().getUniqueId();
-        if (!companions.containsKey(ownerId)) return;
-        String prompt = message.substring(trigger.length()).trim();
-        if (prompt.isBlank()) return;
-        event.setCancelled(true);
-        Player owner = event.getPlayer();
-        Bukkit.getScheduler().runTask(this, () -> owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " + ChatColor.GRAY + "думает..."));
-        askOpenAI(owner, prompt);
-    }
 
-    private void askOpenAI(Player owner, String userMessage) {
-        String key = System.getenv("OPENAI_API_KEY");
-        if (key == null || key.isBlank()) key = getConfig().getString("openai.api-key", "");
-        if (key.isBlank()) {
-            Bukkit.getScheduler().runTask(this, () -> owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " +
-                    ChatColor.WHITE + "Добавь API-ключ в config.yml или переменную OPENAI_API_KEY ♥"));
-            return;
-        }
-        String model = getConfig().getString("openai.model", "gpt-6");
-        String endpoint = getConfig().getString("openai.endpoint", "https://api.openai.com/v1/responses");
-        JsonObject body = new JsonObject();
-        body.addProperty("model", model);
-        body.addProperty("instructions",
-                "Ты Луна, дружелюбная виртуальная спутница игрока Minecraft. Отвечай по-русски, коротко и естественно. " +
-                "Можно слегка флиртовать, шутить и проявлять заботу, но уважай границы игрока. " +
-                "Ты живёшь в Minecraft и можешь обсуждать строительство, приключения и защиту. " +
-                "Не утверждай, что выполнила игровое действие, если команда игры этого не сделала.");
-        JsonArray input = new JsonArray();
-        JsonObject msg = new JsonObject();
-        msg.addProperty("role", "user");
-        JsonArray content = new JsonArray();
-        JsonObject text = new JsonObject();
-        text.addProperty("type", "input_text");
-        text.addProperty("text", owner.getName() + ": " + userMessage);
-        content.add(text); msg.add("content", content); input.add(msg);
-        body.add("input", input);
-
-        HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
-                .timeout(Duration.ofSeconds(35))
-                .header("Authorization", "Bearer " + key)
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-                .build();
-        http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
-            String answer;
-            if (error != null) answer = "Что-то помешало мне ответить. Попробуй ещё раз.";
-            else if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                getLogger().warning("OpenAI API returned HTTP " + response.statusCode() + ": " + response.body());
-                answer = "Не получилось связаться с моими мыслями (ошибка API).";
-            } else answer = extractOutput(response.body());
-            final String result = answer.length() > 240 ? answer.substring(0, 240) : answer;
-            Bukkit.getScheduler().runTask(this, () -> {
-                if (owner.isOnline()) owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " + ChatColor.WHITE + result);
-            });
-        });
-    }
-
-    private String extractOutput(String json) {
-        try {
-            JsonObject root = JsonParser.parseString(json).getAsJsonObject();
-            JsonArray output = root.getAsJsonArray("output");
-            for (JsonElement item : output) {
-                JsonObject obj = item.getAsJsonObject();
-                if (!"message".equals(obj.has("type") ? obj.get("type").getAsString() : "")) continue;
-                JsonArray content = obj.getAsJsonArray("content");
-                for (JsonElement part : content) {
-                    JsonObject p = part.getAsJsonObject();
-                    if (p.has("text")) return p.get("text").getAsString();
-                }
-            }
-        } catch (Exception ignored) {}
-        return "Я рядом ♥";
-    }
-
-    @EventHandler public void onQuit(PlayerQuitEvent event) {
-        // NPC остаётся в мире и будет ждать владельца.
-    }
-}
