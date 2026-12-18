@@ -1,8 +1,8 @@
-# Вставьте ключ OpenAI API сюда или задайте переменную окружения OPENAI_API_KEY.
+# Вставьте ключ Groq сюда или задайте переменную окружения GROQ_API_KEY.
 openai:
   api-key: ""
-  model: "gpt-6-luna"
-  endpoint: "https://api.openai.com/v1/responses"
+  model: "openai/gpt-oss-120b"
+  endpoint: "https://api.groq.com/openai/v1/responses"
 
 companion:
   name: "Луна"
