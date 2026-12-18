@@ -244,3 +244,88 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
     }
 
 
+
+    @EventHandler
+    public void onChat(AsyncPlayerChatEvent event) {
+        String trigger = getConfig().getString("companion.chat-trigger", "@Луна");
+        String message = event.getMessage();
+        if (!message.toLowerCase(Locale.ROOT).startsWith(trigger.toLowerCase(Locale.ROOT))) return;
+        UUID ownerId = event.getPlayer().getUniqueId();
+        if (!companions.containsKey(ownerId)) return;
+        String prompt = message.substring(trigger.length()).trim();
+        if (prompt.isBlank()) return;
+        event.setCancelled(true);
+        Player owner = event.getPlayer();
+        Bukkit.getScheduler().runTask(this, () -> owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " + ChatColor.GRAY + "думает..."));
+        askOpenAI(owner, prompt);
+    }
+
+    private void askOpenAI(Player owner, String userMessage) {
+        String key = System.getenv("OPENAI_API_KEY");
+        if (key == null || key.isBlank()) key = getConfig().getString("openai.api-key", "");
+        if (key.isBlank()) {
+            Bukkit.getScheduler().runTask(this, () -> owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " +
+                    ChatColor.WHITE + "Добавь API-ключ в config.yml или переменную OPENAI_API_KEY ♥"));
+            return;
+        }
+        String model = getConfig().getString("openai.model", "gpt-6");
+        String endpoint = getConfig().getString("openai.endpoint", "https://api.openai.com/v1/responses");
+        JsonObject body = new JsonObject();
+        body.addProperty("model", model);
+        body.addProperty("instructions",
+                "Ты Луна, дружелюбная виртуальная спутница игрока Minecraft. Отвечай по-русски, коротко и естественно. " +
+                "Можно слегка флиртовать, шутить и проявлять заботу, но уважай границы игрока. " +
+                "Ты живёшь в Minecraft и можешь обсуждать строительство, приключения и защиту. " +
+                "Не утверждай, что выполнила игровое действие, если команда игры этого не сделала.");
+        JsonArray input = new JsonArray();
+        JsonObject msg = new JsonObject();
+        msg.addProperty("role", "user");
+        JsonArray content = new JsonArray();
+        JsonObject text = new JsonObject();
+        text.addProperty("type", "input_text");
+        text.addProperty("text", owner.getName() + ": " + userMessage);
+        content.add(text); msg.add("content", content); input.add(msg);
+        body.add("input", input);
+
+        HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
+                .timeout(Duration.ofSeconds(35))
+                .header("Authorization", "Bearer " + key)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                .build();
+        http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
+            String answer;
+            if (error != null) answer = "Что-то помешало мне ответить. Попробуй ещё раз.";
+            else if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                getLogger().warning("OpenAI API returned HTTP " + response.statusCode() + ": " + response.body());
+                answer = "Не получилось связаться с моими мыслями (ошибка API).";
+            } else answer = extractOutput(response.body());
+            final String result = answer.length() > 240 ? answer.substring(0, 240) : answer;
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (owner.isOnline()) owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " + ChatColor.WHITE + result);
+            });
+        });
+    }
+
+    private String extractOutput(String json) {
+        try {
+            JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+            JsonArray output = root.getAsJsonArray("output");
+            for (JsonElement item : output) {
+                JsonObject obj = item.getAsJsonObject();
+                if (!"message".equals(obj.has("type") ? obj.get("type").getAsString() : "")) continue;
+                JsonArray content = obj.getAsJsonArray("content");
+                for (JsonElement part : content) {
+                    JsonObject p = part.getAsJsonObject();
+                    if (p.has("text")) return p.get("text").getAsString();
+                }
+            }
+        } catch (Exception ignored) {}
+        return "Я рядом ♥";
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        // NPC остаётся в мире и будет ждать владельца.
+    }
+}
