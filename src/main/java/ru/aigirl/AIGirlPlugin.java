@@ -53,7 +53,11 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
             owner.sendMessage(ChatColor.YELLOW + "Твоя спутница уже рядом.");
             return;
         }
-        Location at = owner.getLocation().add(owner.getLocation().getDirection().multiply(2));
+        Location at = findSafeSpawn(owner);
+        if (at == null) {
+            owner.sendMessage(ChatColor.RED + "Не нашла безопасного места для появления. Освободи пространство рядом и попробуй снова.");
+            return;
+        }
         Vindicator npc = owner.getWorld().spawn(at, Vindicator.class, v -> {
             v.setCustomName(npcName());
             v.setCustomNameVisible(true);
@@ -65,6 +69,39 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
         owners.put(npc.getUniqueId(), owner.getUniqueId());
         following.put(owner.getUniqueId(), true);
         owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " + ChatColor.WHITE + "Я здесь, " + owner.getName() + " ♥");
+    }
+
+    private Location findSafeSpawn(Player owner) {
+        Location base = owner.getLocation();
+        World world = owner.getWorld();
+        Vector forward = base.getDirection().setY(0);
+        if (forward.lengthSquared() < 0.001) forward = new Vector(0, 0, 1);
+        forward.normalize();
+        Vector side = new Vector(-forward.getZ(), 0, forward.getX());
+        int[][] offsets = {
+                {2, 0}, {2, 1}, {2, -1}, {1, 2}, {-1, 2},
+                {-2, 1}, {-2, -1}, {1, -2}, {-1, -2}, {0, 2}
+        };
+        int baseY = base.getBlockY();
+        for (int[] offset : offsets) {
+            int x = (int) Math.floor(base.getX() + forward.getX() * offset[0] + side.getX() * offset[1]);
+            int z = (int) Math.floor(base.getZ() + forward.getZ() * offset[0] + side.getZ() * offset[1]);
+            for (int dy = 1; dy >= -2; dy--) {
+                int y = baseY + dy;
+                Block floor = world.getBlockAt(x, y - 1, z);
+                Block feet = world.getBlockAt(x, y, z);
+                Block head = world.getBlockAt(x, y + 1, z);
+                Material floorType = floor.getType();
+                if (!floorType.isSolid() || floor.isLiquid()) continue;
+                if (!feet.isPassable() || !head.isPassable()) continue;
+                if (feet.isLiquid() || head.isLiquid()) continue;
+                if (floorType == Material.MAGMA_BLOCK || floorType == Material.CAMPFIRE ||
+                        floorType == Material.SOUL_CAMPFIRE || floorType == Material.CACTUS ||
+                        floorType == Material.SWEET_BERRY_BUSH || floorType == Material.FIRE) continue;
+                return new Location(world, x + 0.5, y, z + 0.5, base.getYaw(), 0);
+            }
+        }
+        return null;
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
