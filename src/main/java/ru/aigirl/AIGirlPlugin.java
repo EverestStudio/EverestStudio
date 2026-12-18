@@ -261,15 +261,15 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
     }
 
     private void askOpenAI(Player owner, String userMessage) {
-        String key = System.getenv("OPENAI_API_KEY");
+        String key = System.getenv("GROQ_API_KEY");
         if (key == null || key.isBlank()) key = getConfig().getString("openai.api-key", "");
         if (key.isBlank()) {
             Bukkit.getScheduler().runTask(this, () -> owner.sendMessage(ChatColor.LIGHT_PURPLE + "Луна: " +
                     ChatColor.WHITE + "Добавь API-ключ в config.yml или переменную OPENAI_API_KEY ♥"));
             return;
         }
-        String model = getConfig().getString("openai.model", "gpt-6");
-        String endpoint = getConfig().getString("openai.endpoint", "https://api.openai.com/v1/responses");
+        String model = getConfig().getString("openai.model", "openai/gpt-oss-120b");
+        String endpoint = getConfig().getString("openai.endpoint", "https://api.groq.com/openai/v1/responses");
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
         body.addProperty("instructions",
@@ -297,7 +297,7 @@ public final class AIGirlPlugin extends JavaPlugin implements Listener, CommandE
             String answer;
             if (error != null) answer = "Что-то помешало мне ответить. Попробуй ещё раз.";
             else if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                getLogger().warning("OpenAI API returned HTTP " + response.statusCode() + ": " + response.body());
+                getLogger().warning("AI API returned HTTP " + response.statusCode() + ": " + response.body());
                 answer = "Не получилось связаться с моими мыслями (ошибка API).";
             } else answer = extractOutput(response.body());
             final String result = answer.length() > 240 ? answer.substring(0, 240) : answer;
